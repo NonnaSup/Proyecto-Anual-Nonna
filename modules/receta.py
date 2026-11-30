@@ -1,6 +1,40 @@
 from src.conexion import obtener_conexion
 from datetime import date
 
+def _guardar_pasos_e_ingredientes(cursor, id_receta, pasos, ingredientes):
+    for paso in pasos:
+        cursor.execute(
+            "INSERT INTO Paso (id_receta, numero, descripcion_paso) VALUES (%s, %s, %s)",
+            (id_receta, paso["numero"], paso["descripcion_paso"])
+        )
+
+    cursor.execute("SELECT nombre, id_ingrediente FROM Ingrediente")
+    ingredientes_bd = cursor.fetchall()
+
+    for ingrediente in ingredientes:
+        nombre_ing = ingrediente["TEXTo_libre"]
+        id_ingrediente = None
+
+        for nombre, id_bd in ingredientes_bd:
+            if nombre_ing.strip().lower() == nombre.strip().lower():
+                id_ingrediente = id_bd
+                break
+
+        if id_ingrediente is None:
+            cursor.execute(
+                "INSERT INTO Ingrediente (nombre, oficial) VALUES (%s, %s)",
+                (nombre_ing, False)
+            )
+            id_ingrediente = cursor.lastrowid
+            ingredientes_bd.append((nombre_ing, id_ingrediente))
+
+        cursor.execute(
+            """INSERT INTO RecetaIngrediente
+               (id_receta, id_ingrediente, cantidad, unidad, TEXTo_libre)
+               VALUES (%s, %s, %s, %s, %s)""",
+            (id_receta, id_ingrediente, ingrediente["cantidad"],
+             ingrediente["unidad"], ingrediente["TEXTo_libre"])
+        )
 
 def crear_receta(
     id_usuario,
@@ -45,88 +79,7 @@ def crear_receta(
         cursor.execute(consulta, valores)
         id_receta = cursor.lastrowid
 
-        # Guardar pasos
-        consulta_pasos = """
-        INSERT INTO Paso
-        (
-            id_receta,
-            numero,
-            descripcion_paso
-        )
-        VALUES (%s, %s, %s)
-        """
-
-        for paso in pasos:
-            valores_paso = (
-                id_receta,
-                paso["numero"],
-                paso["descripcion_paso"]
-            )
-
-            cursor.execute(consulta_pasos, valores_paso)
-
-        # Obtener ingredientes existentes
-        consulta_co_ingr = """
-        SELECT nombre, id_ingrediente
-        FROM Ingrediente
-        """
-
-        cursor.execute(consulta_co_ingr)
-        ingredientes_bd = cursor.fetchall()
-
-        consulta_ingredientes = """
-        INSERT INTO RecetaIngrediente
-        (
-            id_receta,
-            id_ingrediente,
-            cantidad,
-            unidad,
-            TEXTo_libre
-        )
-        VALUES (%s, %s, %s, %s, %s)
-        """
-
-        for ingrediente in ingredientes:
-            nombre_ing = ingrediente["TEXTo_libre"]
-            id_ingrediente = None
-
-            for nombre, id_bd in ingredientes_bd:
-                if nombre_ing.strip().lower() == nombre.strip().lower():
-                    id_ingrediente = id_bd
-                    break
-
-            if id_ingrediente is None:
-                nuevo_ingrediente = """
-                INSERT INTO Ingrediente
-                (
-                    nombre,
-                    oficial
-                )
-                VALUES (%s, %s)
-                """
-
-                cursor.execute(
-                    nuevo_ingrediente,
-                    (nombre_ing, False)
-                )
-
-                id_ingrediente = cursor.lastrowid
-
-                # Agregarlo a la lista para evitar duplicados
-                ingredientes_bd.append((nombre_ing, id_ingrediente))
-
-            valores_ingredientes = (
-                id_receta,
-                id_ingrediente,
-                ingrediente["cantidad"],
-                ingrediente["unidad"],
-                ingrediente["TEXTo_libre"]
-            )
-
-            cursor.execute(
-                consulta_ingredientes,
-                valores_ingredientes
-            )
+        _guardar_pasos_e_ingredientes(cursor, id_receta, pasos, ingredientes)
 
         # Guardar TODAS las imágenes
         consulta_imagenes = """
@@ -495,21 +448,60 @@ def editar_receta(
       AND estado = 1
     """
 
+def actualizar_receta_completa(
+    id_receta, id_usuario, titulo, descripcion, tiempo_preparacion, porciones,
+    pasos, ingredientes, ids_imagenes_conservadas, rutas_nuevas
+):
+    conexion = obtener_conexion()
+    cursor = conexion.cursor()
+
     try:
+        # Solo el dueño puede editar (se chequea aparte: rowcount es 0 si no cambió nada)
         cursor.execute(
-            consulta,
-            (
-                titulo,
-                descripcion,
-                tiempo_preparacion,
-                porciones,
-                id_receta,
-                id_usuario
-            )
+            "SELECT 1 FROM Receta WHERE id_receta = %s AND id_usuario = %s AND estado = 1",
+            (id_receta, id_usuario)
+        )
+        if cursor.fetchone() is None:
+            return False
+
+        cursor.execute(
+            """UPDATE Receta
+               SET titulo = %s, descripcion = %s, tiempo_preparacion = %s, porciones = %s
+               WHERE id_receta = %s""",
+            (titulo, descripcion, tiempo_preparacion, porciones, id_receta)
         )
 
+        # Pasos e ingredientes: se reemplazan por lo que mandó el formulario
+        cursor.execute("DELETE FROM Paso WHERE id_receta = %s", (id_receta,))
+        cursor.execute("DELETE FROM RecetaIngrediente WHERE id_receta = %s", (id_receta,))
+        _guardar_pasos_e_ingredientes(cursor, id_receta, pasos, ingredientes)
+
+        # Imágenes: se borran las que el usuario quitó y se reordenan las que quedan
+        if ids_imagenes_conservadas:
+            marcas = ",".join(["%s"] * len(ids_imagenes_conservadas))
+            cursor.execute(
+                f"DELETE FROM Imagen WHERE id_receta = %s AND id_imagen NOT IN ({marcas})",
+                (id_receta, *ids_imagenes_conservadas)
+            )
+        else:
+            cursor.execute("DELETE FROM Imagen WHERE id_receta = %s", (id_receta,))
+
+        for orden, id_imagen in enumerate(ids_imagenes_conservadas, start=1):
+            cursor.execute(
+                "UPDATE Imagen SET orden = %s, principal = %s WHERE id_imagen = %s AND id_receta = %s",
+                (orden, 1 if orden == 1 else 0, id_imagen, id_receta)
+            )
+
+        # Las nuevas van al final; la primera de todas es la principal
+        for i, ruta in enumerate(rutas_nuevas):
+            orden = len(ids_imagenes_conservadas) + i + 1
+            cursor.execute(
+                "INSERT INTO Imagen (id_receta, ruta, principal, orden) VALUES (%s, %s, %s, %s)",
+                (id_receta, ruta, 1 if orden == 1 else 0, orden)
+            )
+
         conexion.commit()
-        return cursor.rowcount > 0
+        return True
 
     except Exception:
         conexion.rollback()

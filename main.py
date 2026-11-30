@@ -72,7 +72,8 @@ from modules.receta import (
     traer_receta,
     listar_mis_recetas,
     editar_receta,
-    eliminar_receta
+    eliminar_receta,
+    actualizar_receta_completa
 )
 
 
@@ -1804,6 +1805,43 @@ def receta_editar_api(id_receta):
     try:
         editar_receta(id_receta, id_usuario, titulo, descripcion, tiempo_preparacion, porciones)
         return jsonify({"resultado": "Receta actualizada"}), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/receta_completa/<int:id_receta>", methods=["PUT"])
+def receta_editar_completa(id_receta):
+    id_usuario = request.form.get("id_usuario", type=int)
+    titulo = (request.form.get("titulo") or "").strip()
+
+    try:
+        pasos = json.loads(request.form.get("pasos", "[]"))
+        ingredientes = json.loads(request.form.get("ingredientes", "[]"))
+        ids_conservadas = [int(i) for i in json.loads(request.form.get("imagenes_conservadas", "[]"))]
+    except (TypeError, ValueError):
+        return jsonify({"error": "Formato inválido en pasos, ingredientes o imágenes"}), 400
+
+    # Sin esto, un formulario vacío borraría los pasos e ingredientes existentes
+    if not id_usuario or not titulo or not pasos or not ingredientes:
+        return jsonify({"error": "Faltan datos obligatorios"}), 400
+
+    rutas_nuevas = []
+    for archivo in request.files.getlist("imagenes"):
+        if archivo and archivo.filename:
+            nombre_unico = f"{uuid.uuid4().hex}_{secure_filename(archivo.filename)}"
+            archivo.save(os.path.join(UPLOAD_FOLDER, nombre_unico))
+            rutas_nuevas.append(f"/static/imagenes/{nombre_unico}")
+
+    try:
+        ok = actualizar_receta_completa(
+            id_receta, id_usuario, titulo,
+            request.form.get("descripcion"),
+            request.form.get("tiempo_preparacion"),
+            request.form.get("porciones"),
+            pasos, ingredientes, ids_conservadas, rutas_nuevas
+        )
+        if ok:
+            return jsonify({"resultado": "Receta actualizada"}), 200
+        return jsonify({"error": "No se encontró la receta o no es tuya"}), 404
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
