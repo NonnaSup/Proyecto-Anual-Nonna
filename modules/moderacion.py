@@ -134,3 +134,32 @@ def crear_denuncia(id_usuario, tipo, id_contenido, motivo, descripcion):
         (id_usuario, tipo, id_contenido, motivo, descripcion or None)
     ))
     return True
+
+def listar_moderadores():
+    return _leer(
+        "SELECT u.id_usuario AS id, u.nombre_usuario AS nombre "
+        "FROM Moderador m JOIN Usuario u ON u.id_usuario = m.id_usuario "
+        "WHERE u.estado != 'Eliminado' ORDER BY u.nombre_usuario"
+    )
+
+
+def agregar_moderador(nombre_usuario):
+    # devuelve un mensaje de error, o None si se agregó
+    filas = _leer(
+        "SELECT id_usuario FROM Usuario WHERE nombre_usuario = %s AND estado != 'Eliminado'",
+        (nombre_usuario,)
+    )
+    if not filas:
+        return "No existe un usuario con ese nombre."
+    if es_admin(filas[0]["id_usuario"]):
+        return "Ese usuario ya es moderador."
+    _escribir(("INSERT INTO Moderador (id_usuario) VALUES (%s)", (filas[0]["id_usuario"],)))
+    return None
+
+
+def eliminar_moderador(id_admin, id_moderador):
+    # quien elimina nunca puede ser el eliminado: así siempre queda al menos un moderador
+    if id_admin == id_moderador:
+        return "No podés quitarte a vos mismo."
+    _escribir(("DELETE FROM Moderador WHERE id_usuario = %s", (id_moderador,)))
+    return None

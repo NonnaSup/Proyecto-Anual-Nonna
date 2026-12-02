@@ -114,6 +114,12 @@ from modules.empleo import (
     listar_ofertas_por_usuario
 )
 
+
+from modules.moderacion import (
+    listar_moderadores,
+    eliminar_moderador,
+    agregar_moderador
+)
 # -----------------------------------------
 # RUTA PRINCIPAL
 # -----------------------------------------
@@ -2038,6 +2044,31 @@ def denunciar_api():
     except Exception:
         app.logger.exception("Error al crear la denuncia")
         return jsonify({"error": "No se pudo enviar el reporte"}), 500
+
+
+@app.route("/moderadores", methods=["GET"])
+def moderadores_listar():
+    if not es_admin(request.args.get("id_admin", type=int)):
+        return jsonify(error="No autorizado"), 403
+    return jsonify(listar_moderadores())
+
+
+@app.route("/moderadores", methods=["POST"])
+def moderadores_agregar():
+    datos = request.get_json() or {}
+    if not es_admin(datos.get("id_admin")):
+        return jsonify(error="No autorizado"), 403
+    error = agregar_moderador((datos.get("nombre_usuario") or "").strip())
+    return (jsonify(error=error), 400) if error else (jsonify(ok=True), 201)
+
+
+@app.route("/moderadores/<int:id_moderador>", methods=["DELETE"])
+def moderadores_eliminar(id_moderador):
+    id_admin = request.args.get("id_admin", type=int)
+    if not es_admin(id_admin):
+        return jsonify(error="No autorizado"), 403
+    error = eliminar_moderador(id_admin, id_moderador)
+    return (jsonify(error=error), 400) if error else (jsonify(ok=True), 200)
 
 
 if __name__ == "__main__":
